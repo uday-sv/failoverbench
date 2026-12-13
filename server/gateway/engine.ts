@@ -113,15 +113,40 @@ export class GatewayEngine {
     this.rateLimiter.resetKey(clientKey);
   }
 
-  public getStatus(): GatewayStatusResponse {
+  public updatePricing(
+    updates: Array<{ providerId: string; inputPer1MUsd: number; outputPer1MUsd: number }>,
+  ): ProviderConfig[] {
+    for (const item of updates) {
+      const found = this.providers.find((p) => p.id === item.providerId);
+      if (!found) continue;
+      if (Number.isFinite(item.inputPer1MUsd) && item.inputPer1MUsd >= 0 && item.inputPer1MUsd <= 1000) {
+        found.pricing.inputPer1MUsd = Number(item.inputPer1MUsd.toFixed(4));
+      }
+      if (Number.isFinite(item.outputPer1MUsd) && item.outputPer1MUsd >= 0 && item.outputPer1MUsd <= 1000) {
+        found.pricing.outputPer1MUsd = Number(item.outputPer1MUsd.toFixed(4));
+      }
+    }
+    return this.getProviders();
+  }
+
+  public getStatus(limitsMeta?: {
+    maxSimulatedBenchmarkRequests: number;
+    maxLiveBenchmarkRequests: number;
+  }): GatewayStatusResponse {
     return {
       stateNotice: IN_MEMORY_STATE_NOTICE,
       serverStartedAt: this.serverStartedAt,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      limits: {
+        maxSimulatedBenchmarkRequests: limitsMeta?.maxSimulatedBenchmarkRequests ?? 200,
+        maxLiveBenchmarkRequests: limitsMeta?.maxLiveBenchmarkRequests ?? 5,
+        maxPromptCharsStandard: DEFAULT_LIMITS_CONFIG.maxPromptCharsStandard,
+        maxPromptCharsLongContext: DEFAULT_LIMITS_CONFIG.maxPromptCharsLongContext,
+      },
       providers: this.getProviders(),
       breakers: this.breakers.getSnapshots(),
       rateLimits: this.rateLimiter.getSnapshots(),
-      recentLogs: this.requestLogs.slice(0, 100),
+      recentLogs: this.requestLogs.slice(0, 120),
     };
   }
 

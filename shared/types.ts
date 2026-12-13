@@ -1,5 +1,7 @@
 export type RequestCapability = "plain_text" | "json_output" | "long_context";
 
+export type BenchmarkCapabilityMode = RequestCapability | "mixed";
+
 export type RoutingMode = "simulated" | "live";
 
 export type CircuitState = "closed" | "open" | "half_open";
@@ -14,6 +16,7 @@ export type GatewayErrorCode =
   | "SERVER_ERROR_500"
   | "MALFORMED_RESPONSE"
   | "AUTH_ERROR"
+  | "AUTH_REQUIRED"
   | "INVALID_REQUEST"
   | "CAPABILITY_UNSUPPORTED"
   | "CLIENT_RATE_LIMITED"
@@ -123,10 +126,109 @@ export interface GatewayTraceResult {
   attempts: AttemptTrace[];
 }
 
+export interface ProviderFaultProfile {
+  providerId: string;
+  providerLabel: string;
+  baseLatencyMs: number;
+  jitterMs: number;
+  slowLatencyMs: number;
+  timeoutRate: number;
+  rateLimit429Rate: number;
+  serverError500Rate: number;
+  malformedRate: number;
+  slowRate: number;
+}
+
+export interface FaultScenarioPreset {
+  id: string;
+  name: string;
+  description: string;
+  recommendedTimeoutMs: number;
+  profiles: Record<string, Omit<ProviderFaultProfile, "providerId" | "providerLabel">>;
+}
+
+export interface FaultInjectorState {
+  activeScenarioId: string;
+  defaultSeed: number | null;
+  profiles: ProviderFaultProfile[];
+  presets: FaultScenarioPreset[];
+}
+
+export interface BenchmarkPassMetrics {
+  failoverEnabled: boolean;
+  totalRequests: number;
+  successCount: number;
+  failureCount: number;
+  successRatePct: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  avgLatencyMs: number;
+  fallbackCount: number;
+  fallbackRatePct: number;
+  totalRetries: number;
+  avgRetriesPerRequest: number;
+  totalRetryOverheadMs: number;
+  avgRetryOverheadMs: number;
+  circuitBreakerTrips: number;
+  totalEstimatedCostUsd: number;
+  avgEstimatedCostUsd: number;
+  costLabel: "Live estimate" | "Simulated estimate";
+  errorBreakdown: Record<string, number>;
+  finalBreakers: CircuitBreakerSnapshot[];
+}
+
+export interface BenchmarkRunRequest {
+  requestCount: number;
+  scenarioId: string;
+  requirement: BenchmarkCapabilityMode;
+  seed?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export interface LiveBenchmarkRequest {
+  requestCount: number;
+  requirement: RequestCapability;
+  failoverEnabled: boolean;
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export interface BenchmarkRunResult {
+  runId: string;
+  createdAt: string;
+  kind: "simulated_comparison" | "live_test";
+  isSimulated: boolean;
+  scenarioId: string;
+  scenarioName: string;
+  seed: number | null;
+  requestCount: number;
+  requirement: BenchmarkCapabilityMode;
+  timeoutMs: number;
+  maxRetries: number;
+  durationMs: number;
+  faultProfilesSnapshot: ProviderFaultProfile[];
+  failoverOff: BenchmarkPassMetrics | null;
+  failoverOn: BenchmarkPassMetrics | null;
+  sampleTraces: GatewayTraceResult[];
+}
+
+export interface AuthStatusResponse {
+  mode: "env_configured" | "preview_claimed" | "preview_unclaimed";
+  unlocked: boolean;
+  note: string;
+}
+
 export interface GatewayStatusResponse {
   stateNotice: string;
   serverStartedAt: string;
   geminiConfigured: boolean;
+  limits: {
+    maxSimulatedBenchmarkRequests: number;
+    maxLiveBenchmarkRequests: number;
+    maxPromptCharsStandard: number;
+    maxPromptCharsLongContext: number;
+  };
   providers: ProviderConfig[];
   breakers: CircuitBreakerSnapshot[];
   rateLimits: RateLimitSnapshot[];

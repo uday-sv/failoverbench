@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Loader2, RotateCcw, Save } from "lucide-react";
 import type {
   CircuitBreakerSnapshot,
   GatewayStatusResponse,
@@ -7,15 +7,19 @@ import type {
   RateLimitSnapshot,
 } from "../../shared/types.ts";
 import {
+  ApiError,
   resetClientLimits,
   resetProviderBreaker,
   toggleProviderEnabled,
+  updatePricingEstimates,
 } from "../api/client.ts";
 
 interface ProvidersViewProps {
   providers: ProviderConfig[];
   breakers: CircuitBreakerSnapshot[];
   rateLimits: RateLimitSnapshot[];
+  authToken: string | null;
+  onRequireUnlock: () => void;
   onStatusUpdated: (next: GatewayStatusResponse) => void;
 }
 
@@ -35,10 +39,28 @@ export function ProvidersView({
   providers,
   breakers,
   rateLimits,
+  authToken,
+  onRequireUnlock,
   onStatusUpdated,
 }: ProvidersViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [priceDrafts, setPriceDrafts] = useState<
+    Record<string, { input: string; output: string }>
+  >({});
+  const [savingPrices, setSavingPrices] = useState(false);
+  const [savedPrices, setSavedPrices] = useState(false);
+
+  useEffect(() => {
+    const next: Record<string, { input: string; output: string }> = {};
+    for (const p of providers) {
+      next[p.id] = {
+        input: String(p.pricing.inputPer1MUsd),
+        output: String(p.pricing.outputPer1MUsd),
+      };
+    }
+    setPriceDrafts(next);
+  }, [providers]);
 
   const breakerById = new Map(breakers.map((b) => [b.providerId, b]));
 
@@ -46,10 +68,14 @@ export function ProvidersView({
     setBusyId(provider.id);
     setErrorMsg(null);
     try {
-      const next = await toggleProviderEnabled(provider.id, !provider.enabled);
+      const next = await toggleProviderEnabled(provider.id, !provider.enabled, authToken);
       onStatusUpdated(next);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Could not toggle provider.");
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireUnlock();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Could not toggle provider.");
+      }
     } finally {
       setBusyId(null);
     }
@@ -59,10 +85,14 @@ export function ProvidersView({
     setBusyId(`reset-${providerId}`);
     setErrorMsg(null);
     try {
-      const next = await resetProviderBreaker(providerId);
+      const next = await resetProviderBreaker(providerId, authToken);
       onStatusUpdated(next);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Could not reset circuit breaker.");
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireUnlock();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Could not reset circuit breaker.");
+      }
     } finally {
       setBusyId(null);
     }
@@ -72,12 +102,41 @@ export function ProvidersView({
     setBusyId(`limit-${clientKey}`);
     setErrorMsg(null);
     try {
-      const next = await resetClientLimits(clientKey);
+      const next = await resetClientLimits(clientKey, authToken);
       onStatusUpdated(next);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Could not reset rate limit.");
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireUnlock();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Could not reset rate limit.");
+      }
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleSavePricing = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSavingPrices(true);
+    setErrorMsg(null);
+    try {
+      const updates = providers.map((p) => ({
+        providerId: p.id,
+        inputPer1MUsd: Number(priceDrafts[p.id]?.input ?? p.pricing.inputPer1MUsd),
+        outputPer1MUsd: Number(priceDrafts[p.id]?.output ?? p.pricing.outputPer1MUsd),
+      }));
+      const next = await updatePricingEstimates(updates, authToken);
+      onStatusUpdated(next);
+      setSavedPrices(true);
+      setTimeout(() => setSavedPrices(false), 1800);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireUnlock();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : "Could not update price table.");
+      }
+    } finally {
+      setSavingPrices(false);
     }
   };
 
@@ -85,10 +144,10 @@ export function ProvidersView({
     <div className="space-y-8">
       <div>
         <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-          Providers, Circuit Breakers & Limits
+          Providers, Pricing Estimates & Limits
         </h2>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Toggle providers on or off to test capability checks and fallback paths, inspect circuit breaker state, and monitor in-memory token buckets.
+          Enable or disable models to test capability checks, edit estimated USD-per-1M-token rates, reset circuit breakers, and inspect per-key token buckets.
         </p>
       </div>
 
@@ -98,14 +157,42 @@ export function ProvidersView({
         </div>
       )}
 
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="border-b border-slate-200 px-6 py-4 dark:border-slate-800">
-          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Configured Providers & Circuit Breakers
-          </h3>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Pricing figures are editable estimates (USD per 1M tokens) for comparison only. Simulated providers are labelled explicitly.
-          </p>
+      {/* Providers & Editable Pricing Table */}
+      <form
+        onSubmit={handleSavePricing}
+        className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="flex flex-col justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800 sm:flex-row sm:items-center">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Configured Providers & Editable Price Table (Estimates)
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              All rates are editable estimates in USD per 1M tokens. Gemini 4 Neon is disabled by default (paid tier); Gemini 4 Carbon is omitted.
+            </p>
+          </div>
+          <button
+            type="submit"
+            disabled={savingPrices}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white whitespace-nowrap hover:bg-blue-700 disabled:opacity-60"
+          >
+            {savingPrices ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Saving...
+              </>
+            ) : savedPrices ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                Saved Estimates
+              </>
+            ) : (
+              <>
+                <Save className="h-3.5 w-3.5" />
+                Save Price Estimates
+              </>
+            )}
+          </button>
         </div>
 
         <div className="overflow-x-auto">
@@ -114,7 +201,7 @@ export function ProvidersView({
               <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="px-6 py-3">Provider</th>
                 <th className="px-4 py-3">Capabilities</th>
-                <th className="px-4 py-3">Est. Price (In / Out per 1M)</th>
+                <th className="px-4 py-3">Est. Input / Output ($ / 1M)</th>
                 <th className="px-4 py-3">Circuit Breaker</th>
                 <th className="px-6 py-3 text-right">Controls</th>
               </tr>
@@ -122,6 +209,11 @@ export function ProvidersView({
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {providers.map((provider) => {
                 const breaker = breakerById.get(provider.id);
+                const draft = priceDrafts[provider.id] ?? {
+                  input: String(provider.pricing.inputPer1MUsd),
+                  output: String(provider.pricing.outputPer1MUsd),
+                };
+
                 return (
                   <tr
                     key={provider.id}
@@ -146,7 +238,7 @@ export function ProvidersView({
                         <span className="mx-1.5" aria-hidden="true">·</span>
                         <span>{provider.role}</span>
                       </p>
-                      <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 max-w-sm text-xs text-slate-500 dark:text-slate-400">
                         {provider.note}
                       </p>
                     </td>
@@ -158,12 +250,43 @@ export function ProvidersView({
                       </p>
                     </td>
 
-                    <td className="px-4 py-4 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-                      <p>
-                        ${provider.pricing.inputPer1MUsd.toFixed(2)} / $
-                        {provider.pricing.outputPer1MUsd.toFixed(2)}
-                      </p>
-                      <p className="mt-1 font-sans text-slate-500 dark:text-slate-400">
+                    <td className="px-4 py-4">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          aria-label={`${provider.displayName} estimated input price per 1M tokens`}
+                          min={0}
+                          max={1000}
+                          step="0.05"
+                          value={draft.input}
+                          onChange={(e) => {
+                            setPriceDrafts((prev) => ({
+                              ...prev,
+                              [provider.id]: { ...draft, input: e.target.value },
+                            }));
+                            setSavedPrices(false);
+                          }}
+                          className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                        <span className="text-xs text-slate-400">/</span>
+                        <input
+                          type="number"
+                          aria-label={`${provider.displayName} estimated output price per 1M tokens`}
+                          min={0}
+                          max={1000}
+                          step="0.05"
+                          value={draft.output}
+                          onChange={(e) => {
+                            setPriceDrafts((prev) => ({
+                              ...prev,
+                              [provider.id]: { ...draft, output: e.target.value },
+                            }));
+                            setSavedPrices(false);
+                          }}
+                          className="w-20 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                         {provider.kind === "simulated" ? "Simulated estimate" : "Live estimate"}
                       </p>
                     </td>
@@ -191,7 +314,7 @@ export function ProvidersView({
                         <button
                           type="button"
                           disabled={busyId === provider.id}
-                          onClick={() => handleToggle(provider)}
+                          onClick={() => void handleToggle(provider)}
                           className={`rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                             provider.enabled
                               ? "border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -205,7 +328,7 @@ export function ProvidersView({
                           <button
                             type="button"
                             disabled={busyId === `reset-${provider.id}`}
-                            onClick={() => handleResetBreaker(provider.id)}
+                            onClick={() => void handleResetBreaker(provider.id)}
                             className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
@@ -220,8 +343,9 @@ export function ProvidersView({
             </tbody>
           </table>
         </div>
-      </section>
+      </form>
 
+      {/* Per-Key Token Bucket & Usage Caps */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -262,7 +386,7 @@ export function ProvidersView({
                     <button
                       type="button"
                       disabled={busyId === `limit-${bucket.clientKey}`}
-                      onClick={() => handleResetLimit(bucket.clientKey)}
+                      onClick={() => void handleResetLimit(bucket.clientKey)}
                       className="rounded-md border border-slate-300 px-3 py-1 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       Reset Key

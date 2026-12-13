@@ -1,36 +1,73 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
-  ListTree,
+  AlertTriangle,
+  BarChart3,
+  BookOpen,
+  Gauge,
+  Lock,
   Menu,
   Moon,
   RefreshCw,
   Server,
   Sun,
+  Unlock,
   X,
 } from "lucide-react";
-import type { GatewayStatusResponse } from "../shared/types.ts";
-import { fetchGatewayStatus } from "./api/client.ts";
+import type {
+  AuthStatusResponse,
+  BenchmarkRunResult,
+  FaultInjectorState,
+  GatewayStatusResponse,
+} from "../shared/types.ts";
+import {
+  fetchAuthStatus,
+  fetchBenchmarkRuns,
+  fetchFaultConfig,
+  fetchGatewayStatus,
+  lockSession,
+} from "./api/client.ts";
+import { AccessModal } from "./components/AccessModal.tsx";
+import { BenchmarkRunnerView } from "./components/BenchmarkRunnerView.tsx";
+import { DashboardView } from "./components/DashboardView.tsx";
+import { FaultInjectorView } from "./components/FaultInjectorView.tsx";
 import { GatewayPlayground } from "./components/GatewayPlayground.tsx";
+import { LimitationsView } from "./components/LimitationsView.tsx";
 import { ProvidersView } from "./components/ProvidersView.tsx";
-import { RequestLogView } from "./components/RequestLogView.tsx";
 
-type ActiveTab = "playground" | "providers" | "logs";
+type ActiveTab =
+  | "dashboard"
+  | "benchmark"
+  | "faults"
+  | "playground"
+  | "providers"
+  | "limitations";
 
-const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof Activity }> = [
+const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof BarChart3 }> = [
+  { id: "dashboard", label: "Dashboard", icon: BarChart3 },
+  { id: "benchmark", label: "Benchmark Runner", icon: Gauge },
+  { id: "faults", label: "Fault Injector", icon: AlertTriangle },
   { id: "playground", label: "Gateway Playground", icon: Activity },
-  { id: "providers", label: "Providers & Breakers", icon: Server },
-  { id: "logs", label: "Request Log", icon: ListTree },
+  { id: "providers", label: "Providers & Pricing", icon: Server },
+  { id: "limitations", label: "Limitations", icon: BookOpen },
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("playground");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return window.localStorage.getItem("failoverbench-theme") === "dark";
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Session token is held exclusively in React memory (never persisted in localStorage/sessionStorage).
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+
   const [status, setStatus] = useState<GatewayStatusResponse | null>(null);
+  const [faultState, setFaultState] = useState<FaultInjectorState | null>(null);
+  const [runs, setRuns] = useState<BenchmarkRunResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -39,24 +76,47 @@ export default function App() {
     window.localStorage.setItem("failoverbench-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
 
-  const refreshStatus = useCallback(async () => {
+  const refreshAll = useCallback(async () => {
     try {
-      const data = await fetchGatewayStatus();
-      setStatus(data);
+      const [gatewayData, faultData, runsData, authData] = await Promise.all([
+        fetchGatewayStatus(),
+        fetchFaultConfig(),
+        fetchBenchmarkRuns(),
+        fetchAuthStatus(authToken),
+      ]);
+      setStatus(gatewayData);
+      setFaultState(faultData);
+      setRuns(runsData);
+      setAuthStatus(authData);
+      if (!authData.unlocked && authToken) {
+        setAuthToken(null);
+      }
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Could not load gateway status.");
+      setLoadError(err instanceof Error ? err.message : "Could not load application state.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
-    void refreshStatus();
-  }, [refreshStatus]);
+    void refreshAll();
+  }, [refreshAll]);
+
+  const handleLock = async () => {
+    try {
+      const next = await lockSession(authToken);
+      setAuthToken(null);
+      setAuthStatus(next);
+    } catch {
+      setAuthToken(null);
+    }
+  };
 
   const activeNavLabel =
-    NAV_ITEMS.find((item) => item.id === activeTab)?.label ?? "Gateway Playground";
+    NAV_ITEMS.find((item) => item.id === activeTab)?.label ?? "Dashboard";
+
+  const isUnlocked = Boolean(authStatus?.unlocked && authToken);
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -91,7 +151,7 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-200 p-4 text-xs leading-relaxed text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          In-memory server state resets on restart. Simulated providers are labelled explicitly.
+          In-memory server state resets on restart. Simulated providers and estimated costs are labelled explicitly.
         </div>
       </aside>
 
@@ -170,31 +230,64 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {isUnlocked ? (
+              <button
+                type="button"
+                onClick={() => void handleLock()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 whitespace-nowrap transition-colors hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+              >
+                <Unlock className="h-3.5 w-3.5" />
+                Unlocked
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setUnlockModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap transition-colors hover:bg-blue-700"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                Unlock
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => void refreshStatus()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              aria-label="Refresh status"
+              onClick={() => void refreshAll()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
+              <span className="hidden sm:inline">Refresh</span>
             </button>
 
             <button
               type="button"
               aria-label={darkMode ? "Switch to light mode" : "Switch to dark mode"}
               onClick={() => setDarkMode((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-              {darkMode ? "Light" : "Dark"}
+              <span className="hidden sm:inline">{darkMode ? "Light" : "Dark"}</span>
             </button>
           </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {/* Concise State & Access Notice Bar */}
           {status && (
-            <div className="mb-6 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-              {status.stateNotice}
+            <div className="mb-6 flex flex-col justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 sm:flex-row sm:items-center">
+              <span>{status.stateNotice}</span>
+              {!isUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => setUnlockModalOpen(true)}
+                  className="shrink-0 font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  {authStatus?.mode === "preview_unclaimed"
+                    ? "Set preview access code to run requests"
+                    : "Unlock with access code to run requests"}
+                </button>
+              )}
             </div>
           )}
 
@@ -204,18 +297,54 @@ export default function App() {
             </div>
           )}
 
-          {loading || !status ? (
+          {loading || !status || !faultState ? (
             <div className="space-y-4">
               <div className="h-8 w-64 rounded bg-slate-200 dark:bg-slate-800" />
               <div className="h-64 rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
             </div>
           ) : (
             <>
+              {activeTab === "dashboard" && (
+                <DashboardView
+                  status={status}
+                  runs={runs}
+                  authToken={authToken}
+                  onRequireUnlock={() => setUnlockModalOpen(true)}
+                  onStatusUpdated={(next) => setStatus(next)}
+                  onNavigate={(tab) => setActiveTab(tab)}
+                />
+              )}
+
+              {activeTab === "benchmark" && (
+                <BenchmarkRunnerView
+                  faultState={faultState}
+                  status={status}
+                  runs={runs}
+                  authToken={authToken}
+                  onRequireUnlock={() => setUnlockModalOpen(true)}
+                  onRunCompleted={(run, nextStatus) => {
+                    setRuns((prev) => [run, ...prev.filter((r) => r.runId !== run.runId)]);
+                    setStatus(nextStatus);
+                  }}
+                />
+              )}
+
+              {activeTab === "faults" && (
+                <FaultInjectorView
+                  faultState={faultState}
+                  authToken={authToken}
+                  onRequireUnlock={() => setUnlockModalOpen(true)}
+                  onFaultStateUpdated={(next) => setFaultState(next)}
+                />
+              )}
+
               {activeTab === "playground" && (
                 <GatewayPlayground
                   providers={status.providers}
                   geminiConfigured={status.geminiConfigured}
-                  onRequestFinished={refreshStatus}
+                  authToken={authToken}
+                  onRequireUnlock={() => setUnlockModalOpen(true)}
+                  onRequestFinished={refreshAll}
                 />
               )}
 
@@ -224,20 +353,29 @@ export default function App() {
                   providers={status.providers}
                   breakers={status.breakers}
                   rateLimits={status.rateLimits}
+                  authToken={authToken}
+                  onRequireUnlock={() => setUnlockModalOpen(true)}
                   onStatusUpdated={(next) => setStatus(next)}
                 />
               )}
 
-              {activeTab === "logs" && (
-                <RequestLogView
-                  logs={status.recentLogs}
-                  onGoToPlayground={() => setActiveTab("playground")}
-                />
-              )}
+              {activeTab === "limitations" && <LimitationsView />}
             </>
           )}
         </main>
       </div>
+
+      {authStatus && (
+        <AccessModal
+          open={unlockModalOpen}
+          authStatus={authStatus}
+          onClose={() => setUnlockModalOpen(false)}
+          onUnlocked={(token, nextStatus) => {
+            setAuthToken(token);
+            setAuthStatus(nextStatus);
+          }}
+        />
+      )}
     </div>
   );
 }

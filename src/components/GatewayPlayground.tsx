@@ -6,12 +6,14 @@ import type {
   RequestCapability,
   RoutingMode,
 } from "../../shared/types.ts";
-import { sendGatewayRequest } from "../api/client.ts";
+import { ApiError, sendGatewayRequest } from "../api/client.ts";
 import { TraceInspector } from "./TraceInspector.tsx";
 
 interface GatewayPlaygroundProps {
   providers: ProviderConfig[];
   geminiConfigured: boolean;
+  authToken: string | null;
+  onRequireUnlock: () => void;
   onRequestFinished: () => Promise<void>;
 }
 
@@ -28,6 +30,8 @@ const SAMPLE_PROMPTS: Record<RequestCapability, string> = {
 export function GatewayPlayground({
   providers,
   geminiConfigured,
+  authToken,
+  onRequireUnlock,
   onRequestFinished,
 }: GatewayPlaygroundProps) {
   const [mode, setMode] = useState<RoutingMode>("simulated");
@@ -36,6 +40,7 @@ export function GatewayPlayground({
   const [clientKey, setClientKey] = useState("demo-key");
   const [timeoutMs, setTimeoutMs] = useState(8000);
   const [maxRetries, setMaxRetries] = useState(2);
+  const [seedText, setSeedText] = useState("");
   const [prompt, setPrompt] = useState(SAMPLE_PROMPTS.plain_text);
   const [isSending, setIsSending] = useState(false);
   const [lastTrace, setLastTrace] = useState<GatewayTraceResult | null>(null);
@@ -61,20 +66,29 @@ export function GatewayPlayground({
     setNetworkError(null);
 
     try {
-      const { httpStatus, trace } = await sendGatewayRequest({
-        prompt,
-        requirement,
-        mode,
-        failoverEnabled,
-        clientKey: clientKey.trim() || "demo-key",
-        timeoutMs,
-        maxRetries,
-      });
+      const parsedSeed = seedText.trim() === "" ? undefined : Number(seedText);
+      const { httpStatus, trace } = await sendGatewayRequest(
+        {
+          prompt,
+          requirement,
+          mode,
+          failoverEnabled,
+          clientKey: clientKey.trim() || "demo-key",
+          timeoutMs,
+          maxRetries,
+          seed: parsedSeed,
+        },
+        authToken,
+      );
       setLastHttpStatus(httpStatus);
       setLastTrace(trace);
       await onRequestFinished();
     } catch (err) {
-      setNetworkError(err instanceof Error ? err.message : "Failed to reach gateway endpoint.");
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireUnlock();
+      } else {
+        setNetworkError(err instanceof Error ? err.message : "Failed to reach gateway endpoint.");
+      }
     } finally {
       setIsSending(false);
     }
@@ -87,7 +101,7 @@ export function GatewayPlayground({
           Gateway Playground
         </h2>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Send a single prompt through the gateway to test capability checks, timeouts, retries, circuit breakers, and fallback routing.
+          Send a single prompt through the gateway to verify capability checks, timeouts, retries, circuit breakers, fault injection, and fallback routing.
         </p>
       </div>
 
@@ -126,7 +140,7 @@ export function GatewayPlayground({
             </div>
             <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
               {mode === "simulated"
-                ? `Using ${activeModeProviders.length} enabled simulated providers (does not use Gemini quota).`
+                ? `Using ${activeModeProviders.length} enabled simulated providers with active Fault Injector settings.`
                 : geminiConfigured
                   ? "Calls real Gemini models on the server (Gemini 4 Hydrogen primary, Gemini 3.5 Flash-Lite fallback)."
                   : "GEMINI_API_KEY is not set in server environment yet."}
@@ -165,7 +179,7 @@ export function GatewayPlayground({
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div>
             <label
               htmlFor="failover-toggle"
@@ -183,7 +197,7 @@ export function GatewayPlayground({
                   : "border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
               }`}
             >
-              <span>Failover & Retries</span>
+              <span>Failover</span>
               <span className="font-mono">{failoverEnabled ? "ON" : "OFF"}</span>
             </button>
           </div>
@@ -193,7 +207,7 @@ export function GatewayPlayground({
               htmlFor="timeout-input"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Per-Attempt Timeout (ms)
+              Timeout (ms)
             </label>
             <input
               id="timeout-input"
@@ -212,7 +226,7 @@ export function GatewayPlayground({
               htmlFor="retries-input"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Max Retries per Provider
+              Max Retries
             </label>
             <input
               id="retries-input"
@@ -231,7 +245,7 @@ export function GatewayPlayground({
               htmlFor="client-key-input"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Client Key (Rate Limit Bucket)
+              Client Key
             </label>
             <input
               id="client-key-input"
@@ -240,6 +254,23 @@ export function GatewayPlayground({
               value={clientKey}
               onChange={(e) => setClientKey(e.target.value)}
               className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="playground-seed"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Seed (Optional)
+            </label>
+            <input
+              id="playground-seed"
+              type="number"
+              value={seedText}
+              onChange={(e) => setSeedText(e.target.value)}
+              placeholder="Default"
+              className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </div>
         </div>
